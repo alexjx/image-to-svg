@@ -1,0 +1,37 @@
+[project]
+name = "image-to-svg"
+version = "0.1.0"
+description = "Turn images into SVG drawings with the Unlimited-SVG vision model via Ollama"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cairosvg>=2.7",
+    "click>=8.3",
+    "httpx[socks]>=0.27",
+    "pillow>=10.0",
+    "rich>=14.0",
+]
+
+[project.scripts]
+image-to-svg = "image_to_svg.cli:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/image_to_svg"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+markers = ["integration: requires a reachable Ollama server with the default model"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
