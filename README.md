@@ -1,7 +1,8 @@
 # image-to-svg
 
 Draw an image as SVG with the Unlimited-SVG vision model through the `llama-mtmd-cli`
-binary from llama.cpp (the default), with an optional Ollama backend.
+binary from our patched [llama.cpp fork](https://github.com/alexjx/llama.cpp/tree/unlimited-svg-2048)
+(the default), with an optional Ollama backend.
 
 Point it at a photo or illustration and it streams the generated SVG live to your
 terminal, validates it structurally and by rendering, saves the file, and can show an
@@ -22,9 +23,26 @@ uv sync
 For the default llama.cpp backend you need:
 
 - a local `llama-mtmd-cli` build of the patched llama.cpp fork in `./llama-cpp/`
-  (gitignored; upstream stock llama.cpp hardcodes a 1024 global view plus 640px tiles,
-  which degrades text fidelity). Build it from the fork checkout, for example:
-  `cmake -S ../llama.cpp -B llama-cpp -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release && cmake --build llama-cpp --target llama-mtmd-cli -j`;
+  (gitignored; the fork lives at
+  [alexjx/llama.cpp — `unlimited-svg-2048`](https://github.com/alexjx/llama.cpp/tree/unlimited-svg-2048)).
+  Upstream stock llama.cpp hardcodes a 1024 global view plus 640px tiles for
+  DeepSeek-OCR, which degrades text fidelity for Unlimited-SVG. Our fork carries the
+  required fixes:
+  1. 2048×2048 single global view with tiling disabled;
+  2. prompt alignment removing the implicit newline after image tokens;
+  3. Unlimited-SVG tokenizer mapping for HF → GGUF conversion.
+
+  Clone the fork branch and build it into the gitignored `./llama-cpp/` directory:
+
+  ```bash
+  git clone -b unlimited-svg-2048 https://github.com/alexjx/llama.cpp.git ../llama.cpp
+  cmake -S ../llama.cpp -B llama-cpp -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build llama-cpp --target llama-mtmd-cli -j
+  ```
+
+  The build output stays local and is not committed to this repository. For a
+  CPU-only build, omit `-DGGML_CUDA=ON`; the build directory and binary remain under
+  `./llama-cpp/`.
 - the Q8_0 language model and vision projector GGUF files from
   [markldn/Unlimited-SVG-GGUF](https://huggingface.co/markldn/Unlimited-SVG-GGUF) or the
   `baidu/Unlimited-SVG` conversion.
