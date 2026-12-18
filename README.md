@@ -22,8 +22,8 @@ uv sync
 
 For the default llama.cpp backend you need:
 
-- a local `llama-mtmd-cli` build of the patched llama.cpp fork in `./llama-cpp/`
-  (gitignored; the fork lives at
+- a local `llama-mtmd-cli` executable built from the patched llama.cpp fork
+  (gitignored at `./llama-cpp/bin/llama-mtmd-cli`; the fork lives at
   [alexjx/llama.cpp — `unlimited-svg-2048`](https://github.com/alexjx/llama.cpp/tree/unlimited-svg-2048)).
   Upstream stock llama.cpp hardcodes a 1024 global view plus 640px tiles for
   DeepSeek-OCR, which degrades text fidelity for Unlimited-SVG. Our fork carries the
@@ -32,17 +32,21 @@ For the default llama.cpp backend you need:
   2. prompt alignment removing the implicit newline after image tokens;
   3. Unlimited-SVG tokenizer mapping for HF → GGUF conversion.
 
-  Clone the fork branch and build it into the gitignored `./llama-cpp/` directory:
+  Clone the fork branch, build the static CLI out-of-tree, and copy only the executable
+  into the gitignored `./llama-cpp/bin/` directory (the full build tree is not kept in
+  this repository):
 
   ```bash
   git clone -b unlimited-svg-2048 https://github.com/alexjx/llama.cpp.git ../llama.cpp
-  cmake -S ../llama.cpp -B llama-cpp -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
-  cmake --build llama-cpp --target llama-mtmd-cli -j
+  cmake -S ../llama.cpp -B ../llama.cpp/build-static \
+    -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build ../llama.cpp/build-static --target llama-mtmd-cli -j
+  mkdir -p llama-cpp/bin
+  cp ../llama.cpp/build-static/bin/llama-mtmd-cli llama-cpp/bin/
   ```
 
-  The build output stays local and is not committed to this repository. For a
-  CPU-only build, omit `-DGGML_CUDA=ON`; the build directory and binary remain under
-  `./llama-cpp/`.
+  Only `./llama-cpp/bin/llama-mtmd-cli` is needed at runtime; it is ignored by git and
+  never committed. For a CPU-only build, omit `-DGGML_CUDA=ON`.
 - the Q8_0 language model and vision projector GGUF files from
   [markldn/Unlimited-SVG-GGUF](https://huggingface.co/markldn/Unlimited-SVG-GGUF) or the
   `baidu/Unlimited-SVG` conversion.
