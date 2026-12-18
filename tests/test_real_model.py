@@ -55,6 +55,8 @@ def test_real_generation_output_is_valid_cropped_similar_and_unloaded(tmp_path):
             str(image),
             "-o",
             str(output),
+            "--backend",
+            "ollama",
             "--host",
             HOST,
             "--force",

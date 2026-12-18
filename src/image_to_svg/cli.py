@@ -10,11 +10,17 @@ import click
 from rich.console import Console
 
 from . import __version__, planning, raster, ui
-from .models import GenerationSettings, ImageResult
+from .llamacpp import (
+    DEFAULT_LLAMA_CLI,
+    DEFAULT_MMPROJ_PATH,
+    DEFAULT_MODEL_PATH,
+    LlamaCppClient,
+    LlamaCppError,
+)
+from .models import GenerationOptions, GenerationSettings, ImageResult
 from .ollama import (
     DEFAULT_HOST,
     DEFAULT_MODEL,
-    GenerationOptions,
     ModelNotFoundError,
     OllamaClient,
     OllamaError,
@@ -43,6 +49,38 @@ def _run_list_models(
         err_console.print(f"[red]Error:[/] {exc}")
         return 1
     ui.print_models(console, models, default_model)
+    return 0
+
+
+def _print_raster_status(console: Console) -> None:
+    if raster.raster_available():
+        console.print("[green]✓[/] SVG rasterization ready [dim](cairosvg)[/]")
+    else:
+        console.print(
+            "[yellow]![/] SVG rasterization unavailable; preview and --png will be skipped."
+        )
+
+
+def _run_llamacpp_check(console: Console, err_console: Console, client: LlamaCppClient) -> int:
+    try:
+        version = client.validate()
+    except LlamaCppError as exc:
+        err_console.print(f"[red]✗[/] {exc}")
+        return 1
+    first_line = version.splitlines()[0] if version else "unknown"
+    console.print(
+        f"[green]✓[/] llama.cpp CLI [bold]{client.binary}[/] [dim]({first_line})[/]"
+    )
+    console.print(f"[green]✓[/] Model [bold]{client.model_path}[/]")
+    console.print(f"[green]✓[/] mmproj [bold]{client.mmproj_path}[/]")
+    _print_raster_status(console)
+    return 0
+
+
+def _run_llamacpp_list(console: Console, client: LlamaCppClient) -> int:
+    console.print(f"CLI: [bold]{client.binary}[/]")
+    console.print(f"Model: [bold]{client.model_path}[/]")
+    console.print(f"mmproj: [bold]{client.mmproj_path}[/]")
     return 0
 
 
@@ -95,13 +133,15 @@ def _run_check(
             )
             ok = False
 
-    if raster.raster_available():
-        console.print("[green]✓[/] SVG rasterization ready [dim](cairosvg)[/]")
-    else:
-        console.print(
-            "[yellow]![/] SVG rasterization unavailable; preview and --png will be skipped."
-        )
+    _print_raster_status(console)
     return 0 if ok else 1
+
+
+def _report_preflight_error(err_console: Console, message: str, json_mode: bool) -> None:
+    if json_mode:
+        click.echo(json.dumps({"error": message, "results": []}, indent=2))
+    else:
+        err_console.print(f"[red]Error:[/] {message}")
 
 
 def _serialize_result(result: ImageResult) -> dict[str, object]:
@@ -172,10 +212,62 @@ def _serialize_result(result: ImageResult) -> dict[str, object]:
     help="Directory for generated SVG files; created if missing.",
 )
 @click.option(
+    "--backend",
+    type=click.Choice(["llamacpp", "ollama"]),
+    default="llamacpp",
+    show_default=True,
+    help="Generation backend.",
+)
+@click.option(
+    "--llama-cli",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help=(
+        "Path to llama-mtmd-cli "
+        f"(default: $IMAGE_TO_SVG_LLAMA_CLI or {DEFAULT_LLAMA_CLI})."
+    ),
+)
+@click.option(
+    "--model-path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help=(
+        "Path to the Unlimited-SVG GGUF "
+        f"(default: $IMAGE_TO_SVG_MODEL_PATH or {DEFAULT_MODEL_PATH})."
+    ),
+)
+@click.option(
+    "--mmproj-path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    default=None,
+    help=(
+        "Path to the vision projector GGUF "
+        f"(default: $IMAGE_TO_SVG_MMPROJ_PATH or {DEFAULT_MMPROJ_PATH})."
+    ),
+)
+@click.option(
+    "--llama-threads",
+    type=click.IntRange(min=1),
+    default=None,
+    help="CPU threads for llama.cpp (default: all CPU cores).",
+)
+@click.option(
+    "--mmproj-offload/--no-mmproj-offload",
+    default=False,
+    show_default=True,
+    help="Run the llama.cpp vision encoder on GPU (needs ~19 GiB free VRAM).",
+)
+@click.option(
+    "--gpu-layers",
+    type=int,
+    default=None,
+    help="Number of llama.cpp layers to offload (-ngl).",
+)
+@click.option(
     "-m",
     "--model",
     default=None,
-    help=f"Ollama model tag (default: $IMAGE_TO_SVG_MODEL or {DEFAULT_MODEL}).",
+    help=f"Ollama model tag (only with --backend ollama; default: $IMAGE_TO_SVG_MODEL or {DEFAULT_MODEL}).",
 )
 @click.option(
     "--host",
@@ -185,15 +277,15 @@ def _serialize_result(result: ImageResult) -> dict[str, object]:
 @click.option(
     "-p",
     "--prompt",
-    default="SVG:",
+    default=" SVG:",
     show_default=True,
-    help="Prompt sent alongside the image.",
+    help="Prompt sent alongside the image (leading space is intentional).",
 )
 @click.option(
     "-n",
     "--max-tokens",
     type=click.IntRange(min=1),
-    default=8192,
+    default=30000,
     show_default=True,
     help="Maximum tokens to generate.",
 )
@@ -202,9 +294,19 @@ def _serialize_result(result: ImageResult) -> dict[str, object]:
     type=click.FloatRange(min=0.0),
     default=0.0,
     show_default=True,
-    help="Sampling temperature.",
+    help="Sampling temperature (0-0.3 for text/diagrams, 0.5-0.8 for photos).",
 )
 @click.option("--seed", type=int, default=None, help="Sampling seed for reproducible output.")
+@click.option(
+    "--best-of",
+    type=click.IntRange(min=1, max=2),
+    default=2,
+    show_default=True,
+    help=(
+        "Generate up to N prompt variants and keep the SVG closest to the input "
+        "(2 doubles runtime but improves text fidelity; use 1 for a single pass)."
+    ),
+)
 @click.option(
     "--num-ctx",
     type=click.IntRange(min=512),
@@ -234,25 +336,35 @@ def _serialize_result(result: ImageResult) -> dict[str, object]:
 @click.option("-q", "--quiet", is_flag=True, help="Only print output paths (errors go to stderr).")
 @click.option("--json", "json_mode", is_flag=True, help="Emit machine-readable JSON on stdout.")
 @click.option(
-    "--list-models", is_flag=True, help="List models installed on the Ollama server and exit."
+    "--list-models",
+    is_flag=True,
+    help="List configured llama.cpp model files (or Ollama models) and exit.",
 )
 @click.option(
     "--check",
     "check_mode",
     is_flag=True,
-    help="Verify the Ollama server, model, and preview backend, then exit.",
+    help="Verify the configured backend, model files, and preview backend, then exit.",
 )
 @click.version_option(version=__version__, prog_name="image-to-svg")
 def cli(
     images: tuple[Path, ...],
     out: Path | None,
     out_dir: Path | None,
+    backend: str,
+    llama_cli: Path | None,
+    model_path: Path | None,
+    mmproj_path: Path | None,
+    llama_threads: int | None,
+    mmproj_offload: bool,
+    gpu_layers: int | None,
     model: str | None,
     host: str | None,
     prompt: str,
     max_tokens: int,
     temperature: float,
     seed: int | None,
+    best_of: int,
     num_ctx: int,
     export_png: bool,
     preview: bool | None,
@@ -269,12 +381,31 @@ def cli(
     err_console = Console(stderr=True)
     model_name = _resolve_model_option(model)
     host_option = _resolve_host_option(host)
+    if backend == "llamacpp" and model is not None:
+        raise click.UsageError(
+            "--model is only for --backend ollama; use --model-path for the llama.cpp backend."
+        )
+
+    def make_llamacpp_client() -> LlamaCppClient:
+        return LlamaCppClient(
+            binary=llama_cli,
+            model_path=model_path,
+            mmproj_path=mmproj_path,
+            threads=llama_threads,
+            mmproj_offload=mmproj_offload,
+            gpu_layers=gpu_layers,
+        )
 
     if list_models or check_mode:
         if images:
             raise click.UsageError("--list-models and --check cannot be combined with input images.")
         if list_models and check_mode:
             raise click.UsageError("Choose either --list-models or --check.")
+        if backend == "llamacpp":
+            llamacpp_client = make_llamacpp_client()
+            if list_models:
+                ctx.exit(_run_llamacpp_list(console, llamacpp_client))
+            ctx.exit(_run_llamacpp_check(console, err_console, llamacpp_client))
         if list_models:
             ctx.exit(_run_list_models(console, err_console, host_option, model_name))
         ctx.exit(_run_check(console, err_console, host_option, model_name))
@@ -291,28 +422,35 @@ def cli(
     except planning.PlanningError as exc:
         raise click.ClickException(str(exc)) from None
 
-    client = OllamaClient(host_option)
-    try:
-        resolved_model = client.resolve_model(model_name)
-    except ModelNotFoundError as exc:
-        if json_mode:
-            click.echo(json.dumps({"error": str(exc), "results": []}, indent=2))
-        else:
-            err_console.print(f"[red]Error:[/] {exc}")
-            if exc.available:
+    if backend == "llamacpp":
+        client = make_llamacpp_client()
+        try:
+            client.validate()
+        except LlamaCppError as exc:
+            _report_preflight_error(err_console, str(exc), json_mode)
+            ctx.exit(1)
+        resolved_model = client.model_path.name
+    else:
+        ollama_client = OllamaClient(host_option)
+        try:
+            resolved_model = ollama_client.resolve_model(model_name)
+        except ModelNotFoundError as exc:
+            if json_mode:
+                click.echo(json.dumps({"error": str(exc), "results": []}, indent=2))
+            else:
+                err_console.print(f"[red]Error:[/] {exc}")
+                if exc.available:
+                    err_console.print(
+                        "[dim]Installed models: " + ", ".join(sorted(exc.available)) + "[/]"
+                    )
                 err_console.print(
-                    "[dim]Installed models: " + ", ".join(sorted(exc.available)) + "[/]"
+                    "[dim]Hint: pass --model NAME or run 'image-to-svg --list-models'.[/]"
                 )
-            err_console.print(
-                "[dim]Hint: pass --model NAME or run 'image-to-svg --list-models'.[/]"
-            )
-        ctx.exit(1)
-    except OllamaError as exc:
-        if json_mode:
-            click.echo(json.dumps({"error": str(exc), "results": []}, indent=2))
-        else:
-            err_console.print(f"[red]Error:[/] {exc}")
-        ctx.exit(1)
+            ctx.exit(1)
+        except OllamaError as exc:
+            _report_preflight_error(err_console, str(exc), json_mode)
+            ctx.exit(1)
+        client = ollama_client
 
     single = len(jobs) == 1
     if preview is None:
@@ -338,6 +476,7 @@ def cli(
         preview_cols=preview_width,
         force=force,
         verify=verify,
+        best_of=best_of,
     )
 
     results: list[ImageResult] = []
@@ -373,10 +512,11 @@ def cli(
         err_console.print(f"[yellow]{message}[/]")
         ctx.exit(130)
     finally:
-        try:
-            client.unload_model(resolved_model)
-        except OllamaError:
-            pass
+        if backend == "ollama":
+            try:
+                client.unload_model(resolved_model)
+            except OllamaError:
+                pass
 
     if json_mode:
         click.echo(

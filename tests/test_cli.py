@@ -71,9 +71,7 @@ def _transport(
             if calls is not None:
                 calls.append(request)
             chunks = [svg[0:20], svg[20:60], svg[60:]]
-            lines = [
-                json.dumps({"response": chunk, "done": False}) for chunk in chunks if chunk
-            ]
+            lines = [json.dumps({"response": chunk, "done": False}) for chunk in chunks if chunk]
             lines.append(
                 json.dumps(
                     {
@@ -113,6 +111,8 @@ def _image(directory: Path, name: str = "photo.png") -> Path:
 
 
 def _invoke(args: list[str]):
+    if "--backend" not in args:
+        args = ["--backend", "ollama", *args]
     runner = CliRunner()
     return runner.invoke(cli_module.cli, args, catch_exceptions=False)
 
@@ -183,9 +183,7 @@ def test_verify_reports_similarity_in_json(tmp_path, install_transport):
     install_transport(_transport())
     image = _image(tmp_path)
     output = tmp_path / "out.svg"
-    result = _invoke(
-        [str(image), "-o", str(output), "--host", HOST, "--json", "--verify"]
-    )
+    result = _invoke([str(image), "-o", str(output), "--host", HOST, "--json", "--verify"])
     assert result.exit_code == 0, result.output
     item = json.loads(result.output)["results"][0]
     assert item["similarity"] is not None
@@ -214,12 +212,13 @@ def test_overwrite_requires_force_and_skips_generation(tmp_path, install_transpo
     assert calls == []
     assert output.read_text() == "existing"
 
-    result = _invoke(
-        [str(image), "-o", str(output), "--host", HOST, "--no-preview", "--force"]
-    )
+    result = _invoke([str(image), "-o", str(output), "--host", HOST, "--no-preview", "--force"])
     assert result.exit_code == 0
     assert output.read_text(encoding="utf-8") == SVG + "\n"
-    assert len(calls) == 1
+    # The default --best-of 2 runs the primary prompt and the newline variant.
+    assert len(calls) == 2
+    prompts = [json.loads(request.content or b"{}")["prompt"] for request in calls]
+    assert prompts == [" SVG:", "\n SVG:"]
 
 
 def test_batch_directory_outputs_and_summary(tmp_path, install_transport):
@@ -257,9 +256,7 @@ def test_png_export_creates_sibling(tmp_path, install_transport):
     install_transport(_transport())
     image = _image(tmp_path)
     output = tmp_path / "out.svg"
-    result = _invoke(
-        [str(image), "-o", str(output), "--host", HOST, "--png", "--no-preview"]
-    )
+    result = _invoke([str(image), "-o", str(output), "--host", HOST, "--png", "--no-preview"])
     assert result.exit_code == 0, result.output
     png = tmp_path / "out.png"
     assert png.exists()
@@ -341,3 +338,15 @@ def test_actions_reject_inputs_and_missing_args_shows_help(tmp_path, install_tra
     result = _invoke([])
     assert result.exit_code == 2
     assert "Usage: image-to-svg" in result.output
+
+
+def test_default_prompt_and_max_tokens_match_upstream(tmp_path, install_transport):
+    calls: list[httpx.Request] = []
+    install_transport(_transport(calls=calls))
+    image = _image(tmp_path)
+    output = tmp_path / "out.svg"
+    result = _invoke([str(image), "-o", str(output), "--host", HOST, "--no-preview"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(calls[0].content)
+    assert payload["prompt"] == " SVG:"
+    assert payload["options"]["num_predict"] == 30000

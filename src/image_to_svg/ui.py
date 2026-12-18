@@ -16,8 +16,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .models import ImageResult, RunInfo
-from .ollama import GenerationStats, ModelInfo
+from .models import GenerationStats, ImageResult, RunInfo
+from .ollama import ModelInfo
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _BARS = "▁▂▃▄▅▆▇█"

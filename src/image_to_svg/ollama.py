@@ -7,9 +7,17 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import httpx
+
+from .models import (
+    GenerationError,
+    GenerationOptions,
+    GenerationStats,
+    StreamDone,
+    StreamEvent,
+)
 
 DEFAULT_HOST = "http://localhost:11434"
 DEFAULT_MODEL = "unlimited-svg:q8_0"
@@ -17,7 +25,7 @@ DEFAULT_MODEL = "unlimited-svg:q8_0"
 _NS_PER_SECOND = 1_000_000_000
 
 
-class OllamaError(RuntimeError):
+class OllamaError(GenerationError):
     """Ollama cannot be reached, rejected a request, or failed mid-stream."""
 
 
@@ -29,39 +37,6 @@ class ModelNotFoundError(OllamaError):
 
 
 @dataclass(frozen=True)
-class GenerationOptions:
-    max_tokens: int = 8192
-    temperature: float = 0.0
-    seed: int | None = None
-    num_ctx: int = 32768
-
-    def as_payload(self) -> dict[str, Any]:
-        options: dict[str, Any] = {
-            "num_predict": self.max_tokens,
-            "temperature": self.temperature,
-            "num_ctx": self.num_ctx,
-        }
-        if self.seed is not None:
-            options["seed"] = self.seed
-        return options
-
-
-@dataclass(frozen=True)
-class GenerationStats:
-    done_reason: str
-    total_s: float
-    load_s: float
-    prompt_eval_s: float
-    eval_s: float
-    prompt_tokens: int
-    eval_tokens: int
-
-    @property
-    def tokens_per_s(self) -> float:
-        return self.eval_tokens / self.eval_s if self.eval_s > 0 else 0.0
-
-
-@dataclass(frozen=True)
 class ModelInfo:
     name: str
     size: int
@@ -69,24 +44,6 @@ class ModelInfo:
     parameter_size: str
     quantization: str
     capabilities: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class StreamDone:
-    stats: GenerationStats
-
-
-StreamEvent = str | StreamDone
-
-
-class StreamingClient(Protocol):
-    def stream_generate(
-        self,
-        model: str,
-        prompt: str,
-        image: bytes,
-        options: GenerationOptions,
-    ) -> Iterator[StreamEvent]: ...
 
 
 def normalize_host(host: str | None) -> str:
@@ -109,16 +66,16 @@ def _error_message(response: httpx.Response) -> str:
     return text[:300] if text else f"HTTP {response.status_code}"
 
 
-def _as_float(value: object) -> float:
+def _as_float(value: Any) -> float:
     try:
-        return float(value)  # type: ignore[arg-type]
+        return float(value)
     except (TypeError, ValueError):
         return 0.0
 
 
-def _as_int(value: object) -> int:
+def _as_int(value: Any) -> int:
     try:
-        return int(value)  # type: ignore[arg-type]
+        return int(value)
     except (TypeError, ValueError):
         return 0
 
@@ -165,8 +122,7 @@ class OllamaClient:
         if isinstance(exc, httpx.TimeoutException):
             return f"Timed out talking to Ollama at {self.host}."
         return (
-            f"Cannot reach Ollama at {self.host}. "
-            "Check that the server is running or pass --host."
+            f"Cannot reach Ollama at {self.host}. Check that the server is running or pass --host."
         )
 
     def _request_json(self, path: str, payload: dict[str, Any] | None = None) -> Any:

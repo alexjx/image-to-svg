@@ -323,3 +323,34 @@ def test_generate_image_verify_skipped_without_render(tmp_path, monkeypatch):
     assert result.status == "ok"
     assert result.similarity is None
     assert any("Similarity check skipped" in note for note in result.notes)
+
+
+class SequenceClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def stream_generate(self, model, prompt, image, options):
+        self.requests.append((model, prompt, image, options))
+        chunks = self.responses[len(self.requests) - 1]
+        yield from chunks
+        yield StreamDone(STATS)
+
+
+def test_generate_image_best_of_selects_closer_render(tmp_path):
+    image = _image(tmp_path)
+    output = tmp_path / "out.svg"
+    wrong = _svg('<rect width="64" height="64" fill="blue"/>')
+    client = SequenceClient([[wrong], [SVG]])
+    result = generate_image(
+        image,
+        output,
+        client=client,
+        settings=_settings(best_of=2),
+        console=_console(),
+        interactive=False,
+    )
+    assert result.status == "ok"
+    assert [request[1] for request in client.requests] == ["SVG:", "\nSVG:"]
+    assert output.read_text(encoding="utf-8") == SVG + "\n"
+    assert any("Selected candidate 2/2" in note for note in result.notes)
